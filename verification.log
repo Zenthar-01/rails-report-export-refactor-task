@@ -1,77 +1,79 @@
-$ ruby -v
-ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu]
-$ rails -v
-Rails 7.1.6
-$ sqlite3 --version
-3.45.1 2024-01-30 16:01:20 e876e51a0ed5c5b3126f52e532044363a014bc594cfefa87ffb5b82257ccalt1 (64-bit)
+# 验证记录（v3 修复版，2026-12-28 真实运行）
 
-=== fresh setup: workspace/ ===
-Seeded 3 users, 3000 orders
-=== verifier on initial workspace/ (expected: FAIL, reproduces the problem) ===
-$ cd workspace && bin/rails runner ../verifier/verify.rb
+环境：ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu] / Rails 7.1.6 / SQLite（本地文件库）/ Ubuntu x86_64
+v3 变更：verifier 共 22 项（数量不变）；SalesReportCsv 包装透传任意参数；processing 经状态接口轮询 + 生成器内查询观测，并以全模型多写路径（status=/update/update!/update_columns/write_attribute）记录兜底；failed 以通用方式注入（旧生成器抛错 + 临时改名 orders 表后恢复），自建逐字节一致生成器同样落 failed，假异步 Job 不生成则完成而被抓；provenance 补 tzinfo-data (1.2026.6, MIT)，清单 70 个与 Gemfile.lock specs 独立 gem 数对齐（bundler 为 BUNDLED WITH，未列入）。
+
+## 初始 workspace（预期失败）
+$ cd workspace && bin/setup-app && bin/rails runner ../verifier/verify.rb
 [PASS] seed data present (users + >=3000 orders) -- orders=3000
 [PASS] GET /health ok -- status=200
 [FAIL] viewer cannot create export (403) -- status=404
 [FAIL] unauthenticated cannot create export (403) -- status=404
-[FAIL] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=404 elapsed=0.088s id=nil
+[FAIL] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=404 elapsed=0.108s id=nil
 [FAIL] a background job was enqueued (real async, not fake) -- enqueued_jobs=0
+[PASS] no generation inside create request (builder not called, CSV still empty) -- builder_calls_during_create=0 stored_csv_bytes=n/a
 [FAIL] export status is pending before job runs -- status=404 body=<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, 
+[FAIL] another analyst cannot read someone else's export status (403) -- status=404
+[FAIL] unauthenticated cannot read export status (403) -- status=404
 [FAIL] download before completion is rejected (409) -- status=404
-[FAIL] performing enqueued jobs completes the export -- body=<!DOCTYPE html>
+[FAIL] performing enqueued jobs completes the export (via processing) -- body=<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, 
-[FAIL] owner can download completed CSV -- status=404 content_type=text/html; charset=UTF-8 bytes=47246
-[FAIL] CSV format unchanged: exact header, one row per order, sorted by id -- CSV::MalformedCSVError: Illegal quoting in line 2.
+  <meta name="viewport" content="width=device-width,  statuses_seen=[] http_statuses_seen=[]
+[FAIL] owner can download completed CSV -- status=404 content_type=text/html; charset=UTF-8 bytes=46976
+[FAIL] CSV is byte-for-byte identical to independently built expectation -- downloaded_bytes=46976 expected_bytes=124958 first_diff_at=0
 [FAIL] CSV content matches database (sum + first/last row) -- CSV::MalformedCSVError: Illegal quoting in line 2.
 [FAIL] viewer cannot download export (403) -- status=404
+[FAIL] unauthenticated cannot download export (403) -- status=404
 [FAIL] another analyst cannot download someone else's export (403) -- status=404
 [FAIL] admin can download export (200) -- status=404
-[FAIL] anti-hardcode: new order appears in a fresh export -- CSV::MalformedCSVError: Illegal quoting in line 2.
-[FAIL] legacy synchronous endpoint does not block >2s -- status=200 elapsed=3.376s
-== 2/17 checks passed ==
+[FAIL] failed generation lands in failed status (not stuck/completed) -- status=nil injection=builder+orders-table
+[FAIL] anti-hardcode: new order appears in a fresh export, byte-exact -- CSV::MalformedCSVError: Illegal quoting in line 2.
+[FAIL] legacy synchronous endpoint does not block >2s -- status=200 elapsed=3.391s
+== 3/22 checks passed ==
 exit=1
 
-=== fresh setup: solution/ ===
-Seeded 3 users, 3000 orders
-=== server smoke test: solution/ ===
-$ bin/rails server -p 3210
-$ curl http://localhost:3210/health
-{"status":"ok","orders":3000}
-$ curl -X POST -H "X-User-Id: 2" http://localhost:3210/report_exports
-{"id":1,"status":"pending"}
-$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1
-{"id":1,"status":"completed"}
-$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1/download | head -3
-id,customer,amount_cents,status,created_on
-1,Customer-001,122458,refunded,2026-09-28
-2,Customer-002,120379,pending,2026-01-21
-$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1/download | wc -l
-3001
-
-=== verifier on solution/ (expected: PASS) ===
-$ cd solution && bin/rails runner ../verifier/verify.rb
+## 参考解 solution（预期全过）
+$ cd solution && bin/setup-app && bin/rails runner ../verifier/verify.rb
 [PASS] seed data present (users + >=3000 orders) -- orders=3000
 [PASS] GET /health ok -- status=200
 [PASS] viewer cannot create export (403) -- status=403
 [PASS] unauthenticated cannot create export (403) -- status=403
-[PASS] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=202 elapsed=0.034s id=2
+[PASS] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=202 elapsed=0.039s id=1
 [PASS] a background job was enqueued (real async, not fake) -- enqueued_jobs=1
-[PASS] export status is pending before job runs -- status=200 body={"id":2,"status":"pending"}
+[PASS] no generation inside create request (builder not called, CSV still empty) -- builder_calls_during_create=0 stored_csv_bytes=n/a
+[PASS] export status is pending before job runs -- status=200 body={"id":1,"status":"pending"}
+[PASS] another analyst cannot read someone else's export status (403) -- status=403
+[PASS] unauthenticated cannot read export status (403) -- status=403
 [PASS] download before completion is rejected (409) -- status=409
-[PASS] performing enqueued jobs completes the export -- body={"id":2,"status":"completed"}
+[PASS] performing enqueued jobs completes the export (via processing) -- body={"id":1,"status":"completed"} statuses_seen=["processing", "completed"] http_statuses_seen=["processing", "completed"]
 [PASS] owner can download completed CSV -- status=200 content_type=text/csv bytes=124958
-[PASS] CSV format unchanged: exact header, one row per order, sorted by id -- header=["id", "customer", "amount_cents", "status", "created_on"] rows=3001 orders=3000
+[PASS] CSV is byte-for-byte identical to independently built expectation -- downloaded_bytes=124958 expected_bytes=124958
 [PASS] CSV content matches database (sum + first/last row) -- csv_sum=374919314 db_sum=374919314
 [PASS] viewer cannot download export (403) -- status=403
+[PASS] unauthenticated cannot download export (403) -- status=403
 [PASS] another analyst cannot download someone else's export (403) -- status=403
 [PASS] admin can download export (200) -- status=200
-[PASS] anti-hardcode: new order appears in a fresh export -- found=true rows=3002
-[PASS] legacy synchronous endpoint does not block >2s -- status=410 elapsed=0.007s
-== 17/17 checks passed ==
+[PASS] failed generation lands in failed status (not stuck/completed) -- status="failed" injection=builder+orders-table
+[PASS] anti-hardcode: new order appears in a fresh export, byte-exact -- found=true byte_exact=true rows=3002
+[PASS] legacy synchronous endpoint does not block >2s -- status=410 elapsed=0.006s
+== 22/22 checks passed ==
 exit=0
+
+## 变异自测（独立副本实测，不污染原包）
+- 假异步（请求内生成存 csv_content、Job 只翻状态）：19/22，exit 1（创建耗时 3.432s、builder_calls_during_create=1、stored_csv_bytes=124958，且 failed 注入下仍 completed 被抓）
+- 假异步进阶（请求内生成存 tmp 文件、Job 读文件翻状态）：19/22，exit 1（builder_calls_during_create=1，failed 注入下仍 completed 被抓）
+- 格式漂移（CRLF + force_quotes）：20/22，exit 1（逐字节比对失败，157969 vs 124958 bytes）
+- GlobalID（perform_later(export) 传 AR 对象）：22/22，exit 0（不误杀）
+- 关键字参数（perform_later(id, requested_by:)）：22/22，exit 0（不误杀）
+- r_sig（SalesReportCsv.call(scope = Order.all, enrich: true)，Job 传位置+关键字参数）：22/22，exit 0（不误杀）
+- r_col（Job 用 update_columns 改状态）：22/22，exit 0（不误杀）
+- r_model（导出模型改名 SalesExport，映射 report_exports 表）：22/22，exit 0（不误杀；http_statuses_seen 含 processing）
+- r_own（Job 用自建逐字节一致构建器 SalesReportBuilder，不调 SalesReportCsv）：22/22，exit 0（不误杀；通用失败注入落 failed）
+- r_combo（r_own + r_col + r_model 叠加）：22/22，exit 0（不误杀）
+- r_sql（Job 用 update_all 改状态）：22/22，exit 0（不误杀；processing 经状态接口观测）
