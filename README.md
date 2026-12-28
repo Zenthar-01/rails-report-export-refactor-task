@@ -44,7 +44,9 @@ curl -H "X-User-Id: 2" http://localhost:3000/report_exports/1/download -o sales.
 
 ```bash
 cd workspace && bin/rails db:prepare && bin/rails db:seed && bin/rails runner ../verifier/verify.rb   # 预期失败（exit 1）
-cd ../solution && bin/rails db:prepare && bin/rails db:seed && bin/rails runner ../verifier/verify.rb # 预期 17/17 通过（exit 0）
+cd ../solution && bin/rails db:prepare && bin/rails db:seed && bin/rails runner ../verifier/verify.rb # 预期 22/22 通过（exit 0）
 ```
 
-verifier 校验真实行为：任务是否真入队、状态流转、CSV 内容与数据库逐项对账、权限拒绝、新增订单能出现在新导出里（防硬编码）、旧同步接口不再阻塞。它不检查实现细节，不同的正确实现同样可以通过。
+verifier 校验真实行为：任务是否真入队、创建请求内未生成（防假异步）、状态流转含 processing（生成期间经状态接口轮询观测）/failed（通用注入生成失败）、CSV 与独立构造期望逐字节一致、权限拒绝（含状态查询越权）、新增订单能出现在新导出里（防硬编码）、旧同步接口不再阻塞。Job 经 ActiveJob 反序列化执行，传 AR 对象/关键字参数、改生成器签名、用 update_columns 改状态、导出模型改名或自建逐字节一致生成器的正确实现不误杀。
+
+环境要求：Linux/macOS/Windows 均可，Ruby 3.2.3（Gemfile 锁定），`bin/setup-app` 为 bash 脚本（Windows 请用 Git Bash/WSL 或逐条执行其中命令）；Gemfile.lock 已含 x86_64-linux、x64-mingw-ucrt、arm64-darwin 等多平台。
