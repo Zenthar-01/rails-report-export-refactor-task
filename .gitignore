@@ -1,0 +1,5 @@
+**/storage/*.sqlite3
+**/log/*.log
+**/tmp/*
+!**/tmp/.keep
+**/config/master.key

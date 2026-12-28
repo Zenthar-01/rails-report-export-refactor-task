@@ -1,0 +1,77 @@
+$ ruby -v
+ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu]
+$ rails -v
+Rails 7.1.6
+$ sqlite3 --version
+3.45.1 2024-01-30 16:01:20 e876e51a0ed5c5b3126f52e532044363a014bc594cfefa87ffb5b82257ccalt1 (64-bit)
+
+=== fresh setup: workspace/ ===
+Seeded 3 users, 3000 orders
+=== verifier on initial workspace/ (expected: FAIL, reproduces the problem) ===
+$ cd workspace && bin/rails runner ../verifier/verify.rb
+[PASS] seed data present (users + >=3000 orders) -- orders=3000
+[PASS] GET /health ok -- status=200
+[FAIL] viewer cannot create export (403) -- status=404
+[FAIL] unauthenticated cannot create export (403) -- status=404
+[FAIL] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=404 elapsed=0.088s id=nil
+[FAIL] a background job was enqueued (real async, not fake) -- enqueued_jobs=0
+[FAIL] export status is pending before job runs -- status=404 body=<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, 
+[FAIL] download before completion is rejected (409) -- status=404
+[FAIL] performing enqueued jobs completes the export -- body=<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, 
+[FAIL] owner can download completed CSV -- status=404 content_type=text/html; charset=UTF-8 bytes=47246
+[FAIL] CSV format unchanged: exact header, one row per order, sorted by id -- CSV::MalformedCSVError: Illegal quoting in line 2.
+[FAIL] CSV content matches database (sum + first/last row) -- CSV::MalformedCSVError: Illegal quoting in line 2.
+[FAIL] viewer cannot download export (403) -- status=404
+[FAIL] another analyst cannot download someone else's export (403) -- status=404
+[FAIL] admin can download export (200) -- status=404
+[FAIL] anti-hardcode: new order appears in a fresh export -- CSV::MalformedCSVError: Illegal quoting in line 2.
+[FAIL] legacy synchronous endpoint does not block >2s -- status=200 elapsed=3.376s
+== 2/17 checks passed ==
+exit=1
+
+=== fresh setup: solution/ ===
+Seeded 3 users, 3000 orders
+=== server smoke test: solution/ ===
+$ bin/rails server -p 3210
+$ curl http://localhost:3210/health
+{"status":"ok","orders":3000}
+$ curl -X POST -H "X-User-Id: 2" http://localhost:3210/report_exports
+{"id":1,"status":"pending"}
+$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1
+{"id":1,"status":"completed"}
+$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1/download | head -3
+id,customer,amount_cents,status,created_on
+1,Customer-001,122458,refunded,2026-09-28
+2,Customer-002,120379,pending,2026-01-21
+$ curl -H "X-User-Id: 2" http://localhost:3210/report_exports/1/download | wc -l
+3001
+
+=== verifier on solution/ (expected: PASS) ===
+$ cd solution && bin/rails runner ../verifier/verify.rb
+[PASS] seed data present (users + >=3000 orders) -- orders=3000
+[PASS] GET /health ok -- status=200
+[PASS] viewer cannot create export (403) -- status=403
+[PASS] unauthenticated cannot create export (403) -- status=403
+[PASS] analyst POST /report_exports returns 202 within 1s (no sync generation) -- status=202 elapsed=0.034s id=2
+[PASS] a background job was enqueued (real async, not fake) -- enqueued_jobs=1
+[PASS] export status is pending before job runs -- status=200 body={"id":2,"status":"pending"}
+[PASS] download before completion is rejected (409) -- status=409
+[PASS] performing enqueued jobs completes the export -- body={"id":2,"status":"completed"}
+[PASS] owner can download completed CSV -- status=200 content_type=text/csv bytes=124958
+[PASS] CSV format unchanged: exact header, one row per order, sorted by id -- header=["id", "customer", "amount_cents", "status", "created_on"] rows=3001 orders=3000
+[PASS] CSV content matches database (sum + first/last row) -- csv_sum=374919314 db_sum=374919314
+[PASS] viewer cannot download export (403) -- status=403
+[PASS] another analyst cannot download someone else's export (403) -- status=403
+[PASS] admin can download export (200) -- status=200
+[PASS] anti-hardcode: new order appears in a fresh export -- found=true rows=3002
+[PASS] legacy synchronous endpoint does not block >2s -- status=410 elapsed=0.007s
+== 17/17 checks passed ==
+exit=0
